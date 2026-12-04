@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-title" content="Farmer App">
+<title>Farmer App</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:#fff;font:1.25rem/1.5 system-ui,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:2px solid #f5b800}
+h1{margin:0;font-size:1.6rem;color:#f5b800}
+h2{color:#f5b800;font-size:1.35rem}
+main{padding:16px 16px 110px;max-width:600px;margin:auto}
+button,input,textarea{font:inherit;border-radius:12px;padding:12px}
+button{background:#f5b800;color:#000;border:0;font-weight:700;min-height:52px}
+button.alt{background:#000;color:#f5b800;border:2px solid #f5b800}
+input,textarea{width:100%;background:#151515;color:#fff;border:2px solid #777;margin-bottom:10px}
+.card{border:2px solid #444;border-radius:16px;padding:14px;margin-bottom:14px;overflow-wrap:anywhere}
+.mine{border-color:#f5b800}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.name{color:#f5b800;font-weight:700}
+img,video{width:100%;border-radius:12px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#000;border-top:2px solid #f5b800}
+nav button{flex:1;border-radius:0;background:#000;color:#fff;font-size:1rem;padding:8px 2px}
+nav button.on{background:#f5b800;color:#000}
+</style>
+</head>
+<body>
+<header><h1>Farmer App</h1><button class="alt" id="lang"></button></header>
+<main id="main"></main>
+<nav id="nav" hidden></nav>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+// ===== PASTE YOUR TWO VALUES HERE =====
+const SUPABASE_URL = "https://mbcabvpgojvodsxeldps.supabase.co";
+const SUPABASE_KEY = "sb_publishable_cW1zGAj39AxFM0qhlH4mtw_aastJny-"; // publishable or anon key. NEVER the secret key.
+// ======================================
+
+const T = {
+ en:{home:"Home",media:"Media",group:"Group",private:"Private",email:"Email",pass:"Password (6+ characters)",signin:"Sign in",signup:"Create account",name:"Your name",code:"Invite code",join:"Join",q:"Today's question",write:"Write here…",post:"Post",listen:"🔊 Listen",reply:"Reply",like:"❤️",del:"Delete",share:"Share a photo or video",send:"Send",back:"Back",out:"Sign out",sure:"Delete this post?",big:"File is too big (20 MB maximum)",wait:"Please wait…",none:"Nothing here yet",
+  qs:["What made you laugh today?","What did you learn today?","What are you grateful for?","What was the best sound you heard today?","What food do you want right now?","What is one dream you have?","What song are you playing a lot?"]},
+ ar:{home:"الرئيسية",media:"الوسائط",group:"المجموعة",private:"خاص",email:"البريد الإلكتروني",pass:"كلمة السر (6 أحرف على الأقل)",signin:"تسجيل الدخول",signup:"إنشاء حساب",name:"اسمك",code:"رمز الدعوة",join:"انضمام",q:"سؤال اليوم",write:"اكتب هنا…",post:"نشر",listen:"🔊 استمع",reply:"رد",like:"❤️",del:"حذف",share:"شارك صورة أو فيديو",send:"إرسال",back:"رجوع",out:"تسجيل الخروج",sure:"هل تريد حذف المنشور؟",big:"الملف كبير جدا (الحد 20 ميغابايت)",wait:"انتظر من فضلك…",none:"لا يوجد شيء بعد",
+  qs:["ما الذي أضحكك اليوم؟","ماذا تعلمت اليوم؟","على ماذا أنت ممتن؟","ما أجمل صوت سمعته اليوم؟","ما الأكل الذي تشتهيه الآن؟","ما هو أحد أحلامك؟","ما الأغنية التي تكررها هذه الأيام؟"]}
+};
+let lang="en", tab="home", chatWith=null, me=null, people={}, db, view=0;
+try{lang=localStorage.getItem("lang")||"en"}catch(e){}
+const $=id=>document.getElementById(id), t=k=>T[lang][k];
+
+// Builds elements with text only, so posts can never inject code
+function el(tag,props={},...kids){
+  const n=Object.assign(document.createElement(tag),props);
+  n.append(...kids.filter(Boolean)); return n;
+}
+const btn=(label,fn,cls="")=>el("button",{textContent:label,className:cls,onclick:async e=>{
+  const b=e.currentTarget; b.disabled=true;
+  try{await fn()}catch(err){alert(err.message)} finally{b.disabled=false}}});
+const box=(ph,type="text")=>el("input",{placeholder:ph,type,dir:"auto"});
+async function ok(q){const {data,error}=await q; if(error) throw error; return data}
+
+function speak(text){
+  if(!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(text);
+  u.lang=/[\u0600-\u06FF]/.test(text)?"ar-SA":"en-US";
+  speechSynthesis.speak(u);
+}
+
+function setLang(){
+  document.documentElement.lang=lang;
+  document.documentElement.dir=lang==="ar"?"rtl":"ltr";
+  $("lang").textContent=lang==="ar"?"English":"العربية";
+}
+$("lang").onclick=()=>{lang=lang==="ar"?"en":"ar";try{localStorage.setItem("lang",lang)}catch(e){}setLang();render()};
+
+async function start(){
+  setLang();
+  if(SUPABASE_URL.startsWith("PASTE")){$("main").textContent="Setup needed: paste your Supabase URL and key into index.html.";return}
+  db=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+  db.channel("chat").on("postgres_changes",{event:"INSERT",schema:"public",table:"messages"},()=>{if(tab==="group"||(tab==="private"&&chatWith))loadMessages()}).subscribe();
+  await render();
+}
+
+async function render(){
+  if(!db) return;
+  const turn=++view, main=$("main"), page=el("div");
+  const {data:{session}}=await db.auth.getSession();
+  $("nav").hidden=true;
+  if(!session){
+    const email=box(t("email"),"email"), pass=box(t("pass"),"password");
+    const creds=()=>({email:email.value.trim(),password:pass.value});
+    page.append(email,pass,el("div",{className:"row"},
+      btn(t("signin"),async()=>{await ok(db.auth.signInWithPassword(creds()));await render()}),
+      btn(t("signup"),async()=>{await ok(db.auth.signUp(creds()));await render()},"alt")));
+    main.replaceChildren(page); return;
+  }
+  me=session.user.id;
+  const list=await ok(db.from("profiles").select());
+  people=Object.fromEntries(list.map(p=>[p.id,p.name]));
+  if(!people[me]){
+    const name=box(t("name")), code=box(t("code"));
+    page.append(name,code,btn(t("join"),async()=>{await ok(db.rpc("join_app",{p_name:name.value,p_code:code.value.trim()}));await render()}));
+    main.replaceChildren(page); return;
+  }
+  if(turn!==view) return;
+  $("nav").hidden=false;
+  $("nav").replaceChildren(...["home","media","group","private"].map(k=>btn(t(k),async()=>{tab=k;chatWith=null;await render()},tab===k?"on":"")));
+  main.replaceChildren(page);
+  if(tab==="home"||tab==="media") await feed(page,tab==="media",turn);
+  else if(tab==="group"||chatWith) await chat(page);
+  else{
+    const others=list.filter(p=>p.id!==me);
+    page.append(...others.map(p=>el("div",{className:"row"},btn(p.name,async()=>{chatWith=p.id;await render()},"alt"))));
+    if(!others.length) page.append(t("none"));
+    page.append(el("div",{className:"row"},btn(t("out"),async()=>{await db.auth.signOut();tab="home";await render()})));
+  }
+}
+
+// Shrinks photos before upload to save storage
+async function shrink(file){
+  if(!file.type.startsWith("image/")||file.type==="image/gif") return file;
+  try{
+    const img=await createImageBitmap(file), s=Math.min(1,1280/Math.max(img.width,img.height));
+    const c=el("canvas",{width:img.width*s,height:img.height*s});
+    c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+    return await new Promise(r=>c.toBlob(b=>r(b||file),"image/jpeg",0.8));
+  }catch(e){return file}
+}
+
+async function feed(page,mediaOnly,turn){
+  const question=t("qs")[Math.floor(Date.now()/86400000)%7];
+  if(!mediaOnly) page.append(el("h2",{textContent:t("q")+": "+question}),btn(t("listen"),()=>speak(question),"alt"));
+  const text=el("textarea",{placeholder:t("write"),rows:3,dir:"auto"});
+  const file=el("input",{type:"file",accept:"image/*,video/*"});
+  const form=el("div",{className:"card"},text);
+  if(mediaOnly) form.append(el("label",{textContent:t("share")},file));
+  form.append(btn(t("post"),async()=>{
+    const f=file.files[0], row={body:text.value.trim()};
+    if(!f&&(mediaOnly||!row.body)) return;
+    if(f){
+      const data=await shrink(f);
+      if(data.size>20*1024*1024) throw new Error(t("big"));
+      row.media_type=f.type.startsWith("video/")?"video":"image";
+      row.media_path=me+"/"+Date.now();
+      await ok(db.storage.from("media").upload(row.media_path,data,{contentType:data.type}));
+    }
+    await ok(db.from("posts").insert(row)); await render();
+  }));
+  page.append(form);
+  const wait=el("p",{textContent:t("wait")}); page.append(wait);
+  let q=db.from("posts").select("*, replies(*), likes(user_id)").order("created_at",{ascending:false}).limit(20);
+  if(mediaOnly) q=q.not("media_path","is",null);
+  const posts=await ok(q);
+  if(turn!==view) return;
+  wait.textContent=posts.length?"":t("none");
+  for(const p of posts){
+    const card=el("div",{className:"card"},el("div",{className:"name",textContent:people[p.user_id]||"?"}),el("p",{textContent:p.body,dir:"auto"}));
+    page.append(card);
+    if(p.media_path){
+      const {data}=await db.storage.from("media").createSignedUrl(p.media_path,3600);
+      if(data) card.append(p.media_type==="video"?el("video",{src:data.signedUrl,controls:true,preload:"metadata",playsInline:true}):el("img",{src:data.signedUrl,alt:p.body||"photo",loading:"lazy"}));
+    }
+    const liked=p.likes.some(l=>l.user_id===me);
+    const actions=el("div",{className:"row"},
+      btn(t("like")+" "+p.likes.length,async()=>{
+        await ok(liked?db.from("likes").delete().match({post_id:p.id,user_id:me}):db.from("likes").insert({post_id:p.id}));await render()},liked?"":"alt"),
+      btn(t("listen"),()=>speak((people[p.user_id]||"")+". "+p.body),"alt"));
+    if(p.user_id===me) actions.append(btn(t("del"),async()=>{
+      if(!confirm(t("sure"))) return;
+      if(p.media_path) await ok(db.storage.from("media").remove([p.media_path]));
+      await ok(db.from("posts").delete().eq("id",p.id)); await render()},"alt"));
+    card.append(actions);
+    for(const r of p.replies.sort((a,b)=>a.id-b.id))
+      card.append(el("p",{dir:"auto"},el("span",{className:"name",textContent:(people[r.user_id]||"?")+": "}),r.body));
+    const answer=box(t("write"));
+    card.append(answer,btn(t("reply"),async()=>{
+      if(!answer.value.trim()) return;
+      await ok(db.from("replies").insert({post_id:p.id,body:answer.value.trim()}));await render()},"alt"));
+  }
+}
+
+async function chat(page){
+  const target=chatWith;
+  page.append(el("h2",{textContent:target?people[target]:t("group")}));
+  if(target) page.append(btn(t("back"),async()=>{chatWith=null;await render()},"alt"));
+  const text=box(t("write"));
+  page.append(el("div",{id:"msgs"}),text,btn(t("send"),async()=>{
+    if(!text.value.trim()) return;
+    await ok(db.from("messages").insert({body:text.value.trim(),recipient:target}));
+    text.value=""; await loadMessages();
+  }));
+  await loadMessages();
+}
+
+async function loadMessages(){
+  const target=chatWith, turn=view;
+  let q=db.from("messages").select().order("id",{ascending:false}).limit(50);
+  q=target?q.or(`and(sender.eq.${me},recipient.eq.${target}),and(sender.eq.${target},recipient.eq.${me})`):q.is("recipient",null);
+  const rows=await ok(q), area=$("msgs");
+  if(!area||turn!==view) return;
+  area.replaceChildren(...rows.reverse().map(m=>el("div",{className:"card"+(m.sender===me?" mine":"")},
+    el("div",{className:"name",textContent:people[m.sender]||"?"}),
+    el("div",{textContent:m.body,dir:"auto"}),
+    el("div",{className:"row"},btn(t("listen"),()=>speak(m.body),"alt")))));
+  window.scrollTo(0,document.body.scrollHeight);
+}
+
+start().catch(e=>$("main").textContent=e.message);
+</script>
+</body>
+</html>
